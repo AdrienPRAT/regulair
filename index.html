@@ -73,6 +73,7 @@ input,textarea,select{font-family:inherit;font-size:14px;color:var(--ink);}
 .bs{background:transparent;color:var(--rust);border:1.5px solid var(--rust);}
 .bn{background:transparent;color:var(--soft);text-decoration:line-through;border:1.5px solid var(--line);}
 .ba{background:transparent;color:var(--soft);border:1.5px dashed var(--soft);}
+.cadr{font-size:12px;color:var(--ink-3);margin-top:2px;line-height:1.3;}
 .csite{font-weight:700;font-size:16px;}
 .cdate{font-family:var(--fm);font-size:12px;color:var(--soft);}
 .cact{display:flex;gap:7px;}
@@ -922,11 +923,13 @@ function bindSiteAuto(){
 
   function pickClient(c){
     if(!c) return;
-    var adr=adrClient(c);
-    inp.value=adr;
+    var adr=adresseSeule(c);
+    inp.value=c.nom||'';
+    deepSet(ST.cur,'nomClient',c.nom||'');
     deepSet(ST.cur,'site',adr);
+    var ea=q('#adr-input'); if(ea) ea.value=adr;
     ST.cur.clientId=c.id;
-    var ft=q('#form-title'); if(ft) ft.textContent=adr;
+    var ft=q('#form-title'); if(ft) ft.textContent=adrClient(c);
     /* CERFA : détenteur = client */
     migreCerfas(ST.cur);
     var Pc='cerfas.'+ST.cur.cerfaIdx+'.';
@@ -935,13 +938,10 @@ function bindSiteAuto(){
     var ed=q('[data-f="'+Pc+'det"]'); if(ed) ed.value=dtxt;
     /* Destinataire du mail = e-mail du client */
     if(c.email) ST.cur.clientEmail=c.email;
-    /* Nom du client seul (colonne Nom du fichier) — sans adresse ni contact */
     var nomCli = c.nom || '';
     if(nomCli){
-      if(!ST.cur.nomClient){
-        ST.cur.nomClient = nomCli;
-        var en=q('[data-f="nomClient"]'); if(en) en.value=nomCli;
-      }
+      /* Le nom du signataire, sur l'onglet Signatures, porte le même champ. */
+      qa('[data-f="nomClient"]').forEach(function(en){ en.value = nomCli; });
       var cc=cerfaCur();
       if(cc && !cc.detNom){
         deepSet(ST.cur,Pc+'detNom',nomCli);
@@ -1131,7 +1131,7 @@ async function chargerLog(){
 /* ═══════════ VÉRIFICATION DES MISES À JOUR ═══════════
    Les navigateurs — et surtout iOS — conservent longtemps le cache.
    On interroge le fichier en ligne et on signale toute nouvelle version. */
-var VERSION = '2026.11.06-1430';
+var VERSION = '2026.12.02-1915';
 
 async function verifierMaj(silencieux){
   try{
@@ -2015,6 +2015,7 @@ async function pousserRapport(r){
     ref: r.ref || '',
     tech: r.intervenant || SY.user || '',
     site: r.site || '',
+    nomClient: r.nomClient || '',
     statut: r.statut || '',
     dossier: r.dossier || 'attente',
     /* Date d'ENVOI, et non de modification : c'est elle qui sert de repère
@@ -2753,6 +2754,13 @@ function defEquip(){
   return {id:uid(), designation:'', marque:'', modele:'', serie:'', fluide:'', charge:''};
 }
 /* Adresse complète d'un client, telle qu'elle ira dans le champ Site */
+/* L'adresse seule, sans le nom : les deux vivent désormais dans des cases
+   séparées, et les recopier ensemble ferait doublon à l'écran. */
+function adresseSeule(c){
+  if(!c) return '';
+  return [c.adresse, [c.cp, c.ville].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+}
+
 function adrClient(c){
   var p=[];
   if(c.nom) p.push(c.nom);
@@ -4383,6 +4391,12 @@ function clientDuRapport(r){
     var c=CLIENTS.find(function(x){return x.id===r.clientId;});
     if(c) return c;
   }
+  /* Le nom est désormais saisi dans sa propre case : on le rapproche en
+     premier, avec la même tolérance qu'ailleurs (casse, tirets, accents). */
+  if(r.nomClient){
+    var parNom = clientParNom(r.nomClient);
+    if(parNom) return parNom;
+  }
   var s=(r.site||'').toLowerCase();
   if(!s) return null;
   /* Correspondance sur le nom du client contenu dans le champ Site */
@@ -4967,7 +4981,7 @@ async function applyBackup(data){
       if(!r.cerfa) r.cerfa=defCerfa();
       var exists=ST.idx.some(function(x){return x.id===r.id;});
       await sSet('r:'+r.id,r);
-      var entry={id:r.id,ref:r.ref,site:r.site||'',statut:r.statut,
+      var entry={id:r.id,ref:r.ref,site:r.site||'',nomClient:r.nomClient||'',statut:r.statut,
                  dateDebut:r.dateDebut,dateFin:r.dateFin,upd:r.updatedAt||Date.now(),
                  dossier:r.dossier||'attente',mailEnvoye:!!r.mailEnvoye};
       var ix=ST.idx.findIndex(function(x){return x.id===r.id;});
@@ -5177,7 +5191,11 @@ function renderCards(){
     return (b.upd||0)-(a.upd||0);
   });
   if(ST.filtre) list=list.filter(function(r){ return passeFiltre(r, ST.filtre); });
-  if(t) list=list.filter(function(r){return(r.ref||'').toLowerCase().includes(t)||(r.site||'').toLowerCase().includes(t);});
+  if(t) list=list.filter(function(r){
+    return (r.ref||'').toLowerCase().includes(t)
+        || (r.site||'').toLowerCase().includes(t)
+        || (r.nomClient||'').toLowerCase().includes(t);
+  });
   if(!list.length){
     cont.innerHTML='<div class="empty"><h3>'+(ST.idx.length?'Aucun r\u00e9sultat':'Aucun rapport pour l\'instant')+'</h3>'+
       '<p>'+(ST.idx.length?'Essaie un autre terme.':'Cr\u00e9e ton premier rapport.')+'</p>'+
@@ -5202,7 +5220,10 @@ function renderCards(){
              ? '<span class="flag sent">\u2709 Envoy\u00e9</span>'
              : '<span class="flag wait">En attente</span>')+
       '</div>'+
-      '<div class="csite">'+esc(r.site||'(Sans site)')+'</div>'+
+      /* Le nom et l'adresse vivent dans deux champs depuis la séparation :
+         la carte n'afficherait plus qu'une adresse sans dire chez qui. */
+      '<div class="csite">'+esc(r.nomClient || r.site || '(Sans client)')+'</div>'+
+      (r.nomClient && r.site ? '<div class="cadr">'+esc(r.site)+'</div>' : '')+
       '<div class="cdate">'+fmtRange(r)+'</div>'+
       '<div class="cact">'+
         '<button class="btn ghost open-btn">'+icon('open',14)+' Ouvrir</button>'+
@@ -5247,7 +5268,18 @@ async function marqueTech(){
   return m;
 }
 
-async function nextRef(){
+/* Deux rapports créés coup sur coup lisaient le compteur avant que
+   l'autre ne l'ait réécrit, et recevaient donc la même référence. Les
+   demandes sont désormais mises à la file : chacune attend la précédente. */
+var FILE_REF = Promise.resolve();
+function nextRef(){
+  var suivant = FILE_REF.then(function(){ return refSuivante(); });
+  /* Un échec ne doit pas rompre la file pour les demandes d'après. */
+  FILE_REF = suivant.then(function(){}, function(){});
+  return suivant;
+}
+
+async function refSuivante(){
   var c=(await sGet('ctr'))||{v:0};
   var an=new Date().getFullYear();
   /* Compteur remis à zéro au changement d'année. */
@@ -5450,10 +5482,49 @@ async function delRapport(id){
    contact à chaque passage, et la base ne se construit jamais. On complète
    uniquement les champs vides et on n'ajoute qu'un équipement inconnu —
    jamais d'écrasement. */
+/* Découpe une adresse saisie librement en rue / code postal / ville. */
+function decouperAdresse(txt){
+  var t = String(txt||'').trim();
+  var m = t.match(/^(.*?)[,\s]+(\d{5})\s+(.+)$/);
+  if(m) return {adresse:m[1].replace(/[,\s]+$/,''), cp:m[2], ville:m[3].trim()};
+  return {adresse:t, cp:'', ville:''};
+}
+
 async function completerFicheClient(r){
   var c = clientDuRapport(r);
-  if(!c) return 0;
+
+  /* Un client saisi par un technicien n'existait que dans le texte du
+     rapport : aucune fiche n'était créée, donc rien ne partait vers la base
+     commune et le client restait introuvable pour les autres. On crée
+     désormais la fiche, qui part à la synchronisation suivante. */
+  if(!c){
+    var nom = String(r.nomClient||'').trim();
+    if(!nom) return 0;
+    c = defClient();
+    c.nom = nom;
+    var ad = decouperAdresse(r.site);
+    c.adresse = ad.adresse; c.cp = ad.cp; c.ville = ad.ville;
+    CLIENTS.push(c);
+    r.clientId = c.id;
+    c.maj = Date.now();
+    await saveClients();
+    if(SY.on) pousserClient(c);
+    toast(true,'Client \u00ab\u00a0'+nom+'\u00a0\u00bb ajout\u00e9 au fichier commun.');
+    return 1;
+  }
+
+  /* Rattacher le rapport à la fiche retrouvée, pour les fois suivantes. */
+  if(!r.clientId) r.clientId = c.id;
   var n = 0;
+
+  /* Adresse relevée sur place, si la fiche n'en portait pas. */
+  if(!String(c.adresse||'').trim() && String(r.site||'').trim()){
+    var a2 = decouperAdresse(r.site);
+    c.adresse = a2.adresse;
+    if(!String(c.cp||'').trim())    c.cp = a2.cp;
+    if(!String(c.ville||'').trim()) c.ville = a2.ville;
+    n++;
+  }
 
   /* Contact relevé sur le rapport */
   var brut = String(r.clientEmail||'').split(/[;,\s]+/);
@@ -5498,7 +5569,7 @@ async function save(showToast){
   var ok=await sSet('r:'+r.id,r);
   if(!ok){toast(false,'Sauvegarde \u00e9chou\u00e9e.');return false;}
   var ix=ST.idx.findIndex(function(x){return x.id===r.id;});
-  var s={id:r.id,ref:r.ref,site:r.site||'',statut:r.statut,dateDebut:r.dateDebut,dateFin:r.dateFin,upd:r.updatedAt,dossier:r.dossier||'attente',mailEnvoye:!!r.mailEnvoye,tech:r.intervenant||'',clientId:r.clientId||''};
+  var s={id:r.id,ref:r.ref,site:r.site||'',nomClient:r.nomClient||'',statut:r.statut,dateDebut:r.dateDebut,dateFin:r.dateFin,upd:r.updatedAt,dossier:r.dossier||'attente',mailEnvoye:!!r.mailEnvoye,tech:r.intervenant||'',clientId:r.clientId||''};
   if(ix>=0)ST.idx[ix]=s;else ST.idx.unshift(s);
   await sSet('idx',ST.idx);
   try{ await completerFicheClient(r); }catch(e){}
@@ -5543,6 +5614,16 @@ function renderForm(){
   /* Nom du client aux signatures : le NOM seul du fichier clients */
   var cliF = clientDuRapport(r);
   if(!r.nomClient && cliF && cliF.nom) r.nomClient = cliF.nom;
+  /* Les rapports d'avant la séparation portent « NOM — adresse » dans un
+     champ unique. À la première ouverture, on range chaque partie dans sa
+     case, sans toucher à ceux qu'on ne sait pas découper. */
+  if(r.nomClient && r.site){
+    var pos = r.site.indexOf(' \u2014 ');
+    if(pos > 0 && r.site.slice(0, pos).trim() === r.nomClient.trim())
+      r.site = r.site.slice(pos + 3).trim();
+    else if(r.site.trim() === r.nomClient.trim())
+      r.site = cliF ? adresseSeule(cliF) : '';
+  }
   /* Valeurs par défaut sur chaque fiche CERFA */
   migreCerfas(r);
   r.cerfas.forEach(function(cf){
@@ -5703,13 +5784,17 @@ function panelInfo(r){
   return'<div class="panel'+(ST.tab==='info'?' active':'')+'" data-tab="info">'+
     '<h3 class="stitle" id="form-title">'+esc(r.site||'Nouveau rapport')+'</h3>'+
     '<div class="fg">'+
-      '<div class="f full" style="position:relative;"><label>Site / adresse</label>'+
-        '<input type="text" data-f="site" id="site-input" autocomplete="off" value="'+esc(r.site||'')+'" placeholder="'+
-          (CLIENTS.length?'Tapez les premi\u00e8res lettres du client\u2026':'Adresse de l\u2019intervention')+'">'+
+      '<div class="f full" style="position:relative;"><label>Client</label>'+
+        '<input type="text" data-f="nomClient" id="site-input" autocomplete="off" value="'+esc(r.nomClient||'')+'" placeholder="'+
+          (CLIENTS.length?'Tapez les premi\u00e8res lettres du client\u2026':'Nom du client')+'">'+
         '<div id="site-sugg"></div>'+
         (CLIENTS.length
           ? '<span class="site-hint ok">'+CLIENTS.length+' client'+(CLIENTS.length>1?'s':'')+' disponible'+(CLIENTS.length>1?'s':'')+'</span>'
           : '<span class="site-hint no">Aucun client enregistr\u00e9 sur cet appareil \u2014 <button type="button" class="lien-imp" id="site-imp">importer le fichier</button></span>')+
+      '</div>'+
+      '<div class="f full"><label>Adresse du site</label>'+
+        '<input type="text" data-f="site" id="adr-input" autocomplete="off" value="'+esc(r.site||'')+'" '+
+          'placeholder="N\u00b0 et rue, code postal, ville">'+
       '</div>'+
       fld('Date du','dateDebut',r.dateDebut,{type:'date'})+
       fld('Heure de d\u00e9but','heureDebut',r.heureDebut,{type:'time'})+
@@ -6372,7 +6457,7 @@ function buildCerfa(doc, c){
   }
   function O(cx,cy,ok){
     if(!ok)return;
-    doc.setFillColor(0,0,170);doc.circle(cx,cy,1.1,'F');doc.setFillColor(0,0,0);
+    doc.setFillColor(0,0,170);doc.circle(cx,cy,0.85,'F');doc.setFillColor(0,0,0);
   }
   function fd(iso){if(!iso)return'';var p=iso.split('-');return p.length===3?p[2]+'/'+p[1]+'/'+p[0]:iso;}
   function dp(iso){if(!iso)return null;var p=iso.split('-');return p.length===3?{d:p[2],m:p[1],y:p[0]}:null;}
@@ -6415,9 +6500,11 @@ function buildCerfa(doc, c){
     v(d5.y, 175,   100, 11, 7.5);
   }
 
-  /* ─ [6] OUI / NON ─ */
-  O(126.8, 113.5, c.sysPerm==='oui');
-  O(160.2, 113.5, c.sysPerm==='non');
+  /* ─ [6] OUI / NON : ronds imprimés, mesurés sur le formulaire vierge à
+       x=118,8 et x=150,2 pour y=105,2. Les marques tombaient 8 mm plus bas
+       et 8 mm à droite, c'est-à-dire dans le tableau [7]. ─ */
+  O(118.8, 105.2, c.sysPerm==='oui');
+  O(150.2, 105.2, c.sysPerm==='non');
 
   /* ─ [7] Quantité fluide : carrés x=108.8 / 139.4 / 170.1
          rows y=114.4 (HCFC) / 118.6 (HFC-PFC) / 123.7 (HFO) ─ */
@@ -6477,16 +6564,24 @@ function buildCerfa(doc, c){
   v(c.installDest, 15, 224, 180, 7.5);
   v(c.obs, 15, 236, 180, 7.5);
 
-  /* ─ Signatures ─ */
-  /* Bloc signatures descendu de 6 mm (0,6 cm) à la demande. */
-  v(c.opNom,   46, 270, 72, 7.5);
-  v(c.detNom, 123, 270, 72, 7.5);
-  v(c.opQual,  46, 277, 72, 7.5);
-  v(c.detQual,123, 277, 72, 7.5);
-  v(c.opDate  ? fd(c.opDate)  : '',  46, 284, 40, 7.5);
-  v(c.detDate ? fd(c.detDate) : '', 123, 284, 40, 7.5);
-  if(c.opSig) {try{doc.addImage(c.opSig, 'PNG', 46, 275, 70, 9);}catch(e){}}
-  if(c.detSig){try{doc.addImage(c.detSig,'PNG',123, 275, 70, 9);}catch(e){}}
+  /* ─ Signatures ─
+     Rangées mesurées sur le formulaire vierge :
+       « Nom du signataire »    260,3 → 266,4
+       « Qualité du signataire » 266,9 → 273,1
+       « Date et signature »     274,0 → 282,3
+     Une demande d'octobre « descendre les signatures de 0,6 cm » avait été
+     appliquée à tout le bloc : les noms tombaient dans la rangée Qualité,
+     les qualités dans la rangée Date, et les dates sous le tableau. Seule
+     l'image de signature devait bouger. Dans la rangée du bas, la date est
+     à gauche et le paraphe à sa droite, comme sur le formulaire. ─ */
+  v(c.opNom,   46, 264.6, 72, 7.5);
+  v(c.detNom, 123, 264.6, 72, 7.5);
+  v(c.opQual,  46, 271.2, 72, 7.5);
+  v(c.detQual,123, 271.2, 72, 7.5);
+  v(c.opDate  ? fd(c.opDate)  : '',  46, 279.0, 24, 7.5);
+  v(c.detDate ? fd(c.detDate) : '', 123, 279.0, 24, 7.5);
+  if(c.opSig) {try{doc.addImage(c.opSig, 'PNG',  72, 274.8, 44, 7);}catch(e){}}
+  if(c.detSig){try{doc.addImage(c.detSig,'PNG', 149, 274.8, 44, 7);}catch(e){}}
 }
 
 
