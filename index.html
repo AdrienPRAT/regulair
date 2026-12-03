@@ -829,7 +829,7 @@ function defRapport(ref){
     tempType:'soufflage',tempVal:'',
     clN:{},clC:{},clP:{},debitEau:'',debitChauf:'',debitECS:'',debitAppoint:'',
     descriptif:'',travaux:'',fournitures:'',obsClient:'',
-    photos:[],sigTech:null,sigClient:null,nomClient:'',
+    photos:[],sigTech:null,sigClient:null,nomClient:'',nomSignataire:'',
     cerfas:[defCerfa()], cerfaIdx:0,
     dossier:'attente', mailEnvoye:false, mailDate:null, mailDest:'',
     createdAt:Date.now(),updatedAt:Date.now()
@@ -1131,7 +1131,7 @@ async function chargerLog(){
 /* ═══════════ VÉRIFICATION DES MISES À JOUR ═══════════
    Les navigateurs — et surtout iOS — conservent longtemps le cache.
    On interroge le fichier en ligne et on signale toute nouvelle version. */
-var VERSION = '2026.12.02-1915';
+var VERSION = '2026.12.03-1730';
 
 async function verifierMaj(silencieux){
   try{
@@ -1994,7 +1994,11 @@ async function allegerPhotosLocales(){
 }
 
 /* ─── Envoi d'un rapport ─── */
+/* Motif du dernier refus du serveur, pour le journal de synchronisation. */
+var DERNIER_REFUS = '';
+
 async function pousserRapport(r){
+  DERNIER_REFUS = '';
   /* Photos d'abord — un échec ici ne doit pas bloquer l'envoi du rapport */
   if(r.photos && r.photos.length){
     for(var i=0;i<r.photos.length;i++){
@@ -2015,7 +2019,10 @@ async function pousserRapport(r){
     ref: r.ref || '',
     tech: r.intervenant || SY.user || '',
     site: r.site || '',
-    nomClient: r.nomClient || '',
+    /* Pas de colonne « nomClient » ici : la table ne la possède pas, et
+       PostgREST rejette la ligne entière (400) dès qu'un champ inconnu
+       s'y trouve. Le nom du client voyage de toute façon dans « contenu »,
+       d'où la réception le relit. */
     statut: r.statut || '',
     dossier: r.dossier || 'attente',
     /* Date d'ENVOI, et non de modification : c'est elle qui sert de repère
@@ -2029,7 +2036,17 @@ async function pousserRapport(r){
     headers: apiHead({'Prefer':'resolution=merge-duplicates'}),
     body: JSON.stringify(ligne)
   });
-  return resp.ok;
+  if(!resp.ok){
+    /* « ÉCHEC » sans motif a coûté une journée de tâtonnements : le serveur
+       dit précisément ce qu'il refuse, on le conserve pour l'afficher. */
+    var txt = '';
+    try{ txt = await resp.text(); }catch(e){}
+    var det = '';
+    try{ var j = JSON.parse(txt); det = j.message || j.hint || j.details || ''; }catch(e){ det = txt; }
+    DERNIER_REFUS = resp.status + (det ? ' \u2014 ' + String(det).slice(0,160) : '');
+    return false;
+  }
+  return true;
 }
 
 async function pousserClient(c){
@@ -2052,10 +2069,14 @@ async function pousserClients(liste){
         body: JSON.stringify(paquet)
       });
       if(!resp.ok){
-        console.error('clients', resp.status, await resp.text());
+        var tc = '';
+        try{ tc = await resp.text(); }catch(e2){}
+        var dc = '';
+        try{ var jc = JSON.parse(tc); dc = jc.message || jc.hint || jc.details || ''; }catch(e2){ dc = tc; }
+        DERNIER_REFUS = resp.status + (dc ? ' \u2014 ' + String(dc).slice(0,160) : '');
         ok = false;
       }
-    }catch(e){ console.error('clients', e); ok = false; }
+    }catch(e){ DERNIER_REFUS = String(e && e.message || e); ok = false; }
   }
   return ok;
 }
@@ -2137,10 +2158,14 @@ async function synchroniser(silencieux){
           continue;
         }
         var idx = ST.idx.findIndex(function(x){ return x.id===dist.id; });
-        var ent = {id:dist.id, ref:dist.ref, site:dist.site||'', statut:dist.statut,
+        /* Le nom du client doit suivre jusque dans la liste : sans lui, un
+           rapport reçu s'afficherait sans dire chez qui, et la recherche par
+           nom ne le trouverait pas. */
+        var ent = {id:dist.id, ref:dist.ref, site:dist.site||'',
+                   nomClient:dist.nomClient||'', statut:dist.statut,
                    dateDebut:dist.dateDebut, dateFin:dist.dateFin, upd:dist.updatedAt||Date.now(),
                    dossier:dist.dossier||'attente', mailEnvoye:!!dist.mailEnvoye,
-                   tech:dist.intervenant||L.tech||''};
+                   tech:dist.intervenant||L.tech||'', clientId:dist.clientId||''};
         if(idx>=0) ST.idx[idx]=ent; else ST.idx.push(ent);
         recus++;
       }
@@ -2172,9 +2197,10 @@ async function synchroniser(silencieux){
       if(!r) continue;
       var ok = false;
       try{ ok = await pousserRapport(r); }
-      catch(ex){ console.error('Envoi du rapport', e.ref, ex); }
+      catch(ex){ DERNIER_REFUS = String(ex && ex.message || ex); }
       if(ok) envoyes++; else erreurs++;
-      noter('Rapport '+(e.ref||e.id), ok?'envoy\u00e9':'\u00c9CHEC');
+      noter('Rapport '+(e.ref||e.id),
+            ok ? 'envoy\u00e9' : '\u00c9CHEC' + (DERNIER_REFUS ? ' \u2014 ' + DERNIER_REFUS : ''));
       majProgres('Envoi des rapports', i+1, ST.idx.length);
     }
 
@@ -2182,7 +2208,8 @@ async function synchroniser(silencieux){
     if(CLIENTS.length){
       majProgres('Envoi des clients', 0, CLIENTS.length);
       var okc = await pousserClients(CLIENTS);
-      noter('Clients', okc ? CLIENTS.length+' envoy\u00e9s' : '\u00c9CHEC de l\u2019envoi');
+      noter('Clients', okc ? CLIENTS.length+' envoy\u00e9s'
+                            : '\u00c9CHEC de l\u2019envoi' + (DERNIER_REFUS ? ' \u2014 ' + DERNIER_REFUS : ''));
       if(okc) envoyes += CLIENTS.length; else erreurs++;
     }
 
@@ -5386,7 +5413,7 @@ async function dupRapport(id){
   c.id=uid();c.ref=ref;c.dateDebut=today();c.dateFin=today();
   c.heureDebut='';c.heureFin='';c.statut='R\u00e9solu';
   c.clN={};c.clC={};c.clP={};c.debitEau='';c.debitChauf='';c.debitECS='';c.debitAppoint='';c.tempVal='';c.descriptif='';c.travaux='';c.fournitures='';c.obsClient='';
-  c.photos=[];c.sigTech=null;c.sigClient=null;c.nomClient='';
+  c.photos=[];c.sigTech=null;c.sigClient=null;c.nomSignataire='';
   c.cerfas=[defCerfa()];c.cerfaIdx=0;delete c.cerfa;c.createdAt=Date.now();c.updatedAt=Date.now();
   ST.cur=c;ST.tab='info';ST.view='form';renderApp();
   toast(true,'Dupliqu\u00e9 depuis '+r.ref);
@@ -5613,6 +5640,14 @@ function renderForm(){
   if(!r.intervenant&&ST.cfg.tech)r.intervenant=ST.cfg.tech;
   /* Nom du client aux signatures : le NOM seul du fichier clients */
   var cliF = clientDuRapport(r);
+  /* Avant la séparation, le bloc signature et le nom du client partageaient
+     le même champ. Ce qui y avait été saisi est un nom de signataire dès
+     lors qu'il diffère de la raison sociale : on le remet à sa place. */
+  if(!r.nomSignataire && r.nomClient && cliF && cliF.nom &&
+     normNom(r.nomClient) !== normNom(cliF.nom)){
+    r.nomSignataire = r.nomClient;
+    r.nomClient = '';
+  }
   if(!r.nomClient && cliF && cliF.nom) r.nomClient = cliF.nom;
   /* Les rapports d'avant la séparation portent « NOM — adresse » dans un
      champ unique. À la première ouverture, on range chaque partie dans sa
@@ -5635,7 +5670,7 @@ function renderForm(){
     /* Détenteur : nom du client seul */
     if(!cf.det && cliF) cf.det = detenteurTxt(cliF);
     else if(!cf.det && r.nomClient) cf.det = r.nomClient;
-    if(!cf.detNom && r.nomClient) cf.detNom = r.nomClient;
+    if(!cf.detNom) cf.detNom = r.nomSignataire || r.nomClient || '';
   });
   q('#app').innerHTML=
     '<div class="bar">'+
@@ -5977,7 +6012,9 @@ function panelSig(r){
     '<div class="tear">Bon pour intervention</div>'+
     '<div class="sig-grid">'+
       sigBlock('Technicien','sig-tech','intervenant',r.intervenant,'sigTech')+
-      sigBlock('Client','sig-client','nomClient',r.nomClient,'sigClient')+
+      /* Le signataire n'est pas le client : dans une société, c'est une
+         personne qui signe pour elle. Deux champs distincts, donc. */
+      sigBlock('Client','sig-client','nomSignataire',r.nomSignataire,'sigClient')+
     '</div>'+
   '</div>';
 }
@@ -6303,7 +6340,12 @@ function buildPdf(report){
 
   /* ── Identification ── */
   var HW=(CW-8)/2,sy=y;
-  var leftF=[['Site',report.site],['Technicien',report.intervenant],['Type',libelleType(report)||'\u2014']];
+  /* Le nom du client manquait à l'impression depuis qu'il a sa propre case :
+     le rapport n'indiquait plus que l'adresse. */
+  var leftF=[['Client',report.nomClient||'\u2014'],
+             ['Site',report.site],
+             ['Technicien',report.intervenant],
+             ['Type',libelleType(report)||'\u2014']];
   var rightF=[['Statut',report.statut],['Date',fmtRange(report)],['Temps pass\u00e9',durée(report)||'\u2014']];
   function drawCol(fields,x){var cy=sy;fields.forEach(function(f){doc.setFont('helvetica','bold');doc.setFontSize(7.5);doc.setTextColor(107,115,120);doc.text(f[0].toUpperCase(),x,cy);doc.setFont('helvetica','normal');doc.setFontSize(9.5);doc.setTextColor(38,47,51);var ls=doc.splitTextToSize(f[1]||'\u2014',HW);doc.text(ls,x,cy+4.5);cy+=4.5+ls.length*4.8+3;});return cy;}
   var ly=drawCol(leftF,M),ry=drawCol(rightF,M+HW+8);
@@ -6403,7 +6445,8 @@ function buildPdf(report){
   if(report.sigClient){try{doc.addImage(report.sigClient,'PNG',M+sw+13,y+8,sw-6,18);}catch(e){}}
   doc.setFont('helvetica','normal');doc.setFontSize(8);doc.setTextColor(107,115,120);
   doc.text(report.intervenant||'\u2014',M+3,y+30);
-  doc.text(report.nomClient||'\u2014',M+sw+13,y+30);
+  /* Sous le paraphe, c'est le nom de qui a signé, pas la raison sociale. */
+  doc.text(report.nomSignataire||report.nomClient||'\u2014',M+sw+13,y+30);
   y+=38;
 
   /* Le pied de page est géré uniquement par foot() sur chaque page */
